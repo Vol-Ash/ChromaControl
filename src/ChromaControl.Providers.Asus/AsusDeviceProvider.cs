@@ -1,4 +1,4 @@
-﻿// Licensed to the Chroma Control Contributors under one or more agreements.
+// Licensed to the Chroma Control Contributors under one or more agreements.
 // The Chroma Control Contributors licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -24,7 +24,25 @@ namespace ChromaControl.Providers.Asus
         /// <summary>
         /// The devices the provider has
         /// </summary>
-        public IEnumerable<IDevice> Devices => _devices;
+        public IEnumerable<IDevice> Devices
+        {
+            get
+            {
+                // Run on the normal broadcast path, before applying this frame to the cached lights.
+                if (_reclaim.WaitOne(0))
+                {
+                    try { _sdk.SwitchMode(); }
+                    catch (System.Runtime.InteropServices.COMException ex)
+                    {
+                        _logger.LogError(ex, "Aura control request failed");
+                    }
+                }
+                return _devices;
+            }
+        }
+
+        private readonly EventWaitHandle _reclaim = new EventWaitHandle(false,
+            EventResetMode.AutoReset, @"Local\ChromaAuraReclaim014-" + System.Environment.ProcessId);
 
         /// <summary>
         /// The devices the provider has
@@ -65,10 +83,14 @@ namespace ChromaControl.Providers.Asus
         {
             PerformHealthCheck();
 
-            Thread.Sleep(30000);
+            TraceStartup("wait=0");
 
             foreach (IAuraSyncDevice device in _sdk.Enumerate(0))
-                _devices.Add(new AsusDevice(device, _logger));
+            {
+                var found = new AsusDevice(device, _logger);
+                _devices.Add(found);
+            }
+            TraceStartup("devices=" + string.Join(" | ", _devices.ConvertAll(device => device.Name + " [" + device.NumberOfLights + "]")));
         }
 
         /// <summary>
@@ -88,6 +110,19 @@ namespace ChromaControl.Providers.Asus
         /// <summary>
         /// Requests exclusive control over the provider
         /// </summary>
+        private static void TraceStartup(string message)
+        {
+            try
+            {
+                string path = System.IO.Path.Combine(System.AppContext.BaseDirectory, "last-enumeration.txt");
+                var line = System.DateTimeOffset.Now.ToString("o") + " pid=" + System.Environment.ProcessId + " " + message + System.Environment.NewLine;
+                if (message.StartsWith("wait=")) System.IO.File.WriteAllText(path, line);
+                else System.IO.File.AppendAllText(path, line);
+            }
+            catch (System.IO.IOException) { }
+            catch (System.UnauthorizedAccessException) { }
+        }
+
         public void RequestControl()
         {
             if (!_inExclusiveMode)

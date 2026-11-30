@@ -1,3 +1,7 @@
+# ASUS Aura 热恢复（0.1.4 分支）
+
+适用硬件、安装、从源码构建与回滚见 [ASUS 恢复模块说明](tools/AuraRecovery/README.md)。
+
 [![GitHub license](https://img.shields.io/github/license/ChromaControl/ChromaControl?style=for-the-badge&color=00bb00)](https://github.com/ChromaControl/ChromaControl/blob/main/LICENSE.txt)
 [![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-2.0-4baaaa?style=for-the-badge)](CODE_OF_CONDUCT.md)
 [![GitHub issues](https://img.shields.io/github/issues/ChromaControl/ChromaControl?style=for-the-badge)](https://github.com/ChromaControl/ChromaControl/issues)
