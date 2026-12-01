@@ -12,15 +12,55 @@ class AuraRecovery {
     static readonly string home = AppDomain.CurrentDomain.BaseDirectory;
     static readonly string scanner = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         @"ASUS\ARMOURY CRATE Diagnosis\UnifyScanner");
+    static readonly string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+        @"LightingService\LastProfile.xml");
     static readonly string log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"AuraRecovery\recovery.log");
     static readonly AutoResetEvent changed = new AutoResetEvent(false);
-    static readonly Regex frames = new Regex(@"\[(?<stamp>[\d-]+ [\d:.]+)\]\[\d+\] <\?xml(?:(?!<\?xml).)*?</root>", RegexOptions.Singleline);
+    static readonly Regex frames = new Regex(@"\[(?<stamp>[\d-]+ [\d:.]+)\]\[(?<pid>\d+)\] <\?xml(?:(?!<\?xml).)*?</root>", RegexOptions.Singleline);
     static readonly Regex devices = new Regex(@"<unify_dongle_id key=""0b051ad0"">(?<body>.*?)</unify_dongle_id>", RegexOptions.Singleline);
     static readonly Regex keys = new Regex(@"<device_id key=""0b051c12"">(?:(?!</device_id>).)*?<status>(?<status>\d+)</status>", RegexOptions.Singleline);
     static readonly EventWaitHandle stop = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\ChromaAuraRecoveryStop014");
     static int resume;
     static string cursor, status, lastError;
     static bool initialized;
+    static DateTime changeUtc, profileAtOffline, earlyChangeUtc;
+    static int earlyPid;
+
+    // ASUS prints integer milliseconds, e.g. ".5" means 5 ms.
+    static DateTime FrameTime(string stamp) {
+        int dot = stamp.LastIndexOf('.');
+        DateTime seconds;
+        int ms;
+        if (dot < 0 || !DateTime.TryParseExact(stamp.Substring(0, dot), "yyyy-MM-dd HH:mm:ss",
+            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeLocal, out seconds)
+            || !int.TryParse(stamp.Substring(dot + 1), out ms) || ms < 0 || ms > 999) return DateTime.MinValue;
+        return seconds.ToUniversalTime().AddMilliseconds(ms);
+    }
+
+    static DateTime ProfileTime() {
+        try { return File.GetLastWriteTimeUtc(profile); }
+        catch (IOException) { return DateTime.MinValue; }
+        catch (UnauthorizedAccessException) { return DateTime.MinValue; }
+    }
+
+    static void CheckProfile() {
+        if (changeUtc == DateTime.MinValue) return;
+        DateTime now = DateTime.UtcNow;
+        if (now > changeUtc.AddSeconds(2)) { changeUtc = DateTime.MinValue; return; }
+        var write = ProfileTime();
+        if (write <= profileAtOffline || write < changeUtc || now < write.AddMilliseconds(200)) return;
+        var candidate = changeUtc;
+        changeUtc = DateTime.MinValue;
+        int pid = ModuleId();
+        if (pid == 0) return;
+        Log("profile recovery PID " + pid + " profile=" + write.ToLocalTime().ToString("HH:mm:ss.fff"));
+        if (TryInPlace(pid, 6500)) {
+            earlyPid = pid;
+            earlyChangeUtc = candidate;
+        } else {
+            Log("profile request unconfirmed; waiting for keyboard online");
+        }
+    }
     static string lastFile;
     static long lastLength = -1;
     static DateTime lastWrite;
@@ -63,29 +103,52 @@ class AuraRecovery {
             f.Position = Math.Max(0, f.Length - 131072) & ~1L;
             using (var reader = new StreamReader(f, Encoding.Unicode)) data = reader.ReadToEnd();
         }
-        var records = new List<KeyValuePair<string,string>>();
+        var records = new List<Tuple<string,string,DateTime>>();
         foreach (Match frame in frames.Matches(data)) {
-            var dongle = devices.Match(frame.Value);
-            var key = keys.Match(dongle.Groups["body"].Value);
-            if (key.Success) records.Add(new KeyValuePair<string,string>(file + frame.Groups["stamp"].Value, key.Groups["status"].Value));
+            string value;
+            if (frame.Value.Contains("<device_changed>2</device_changed>") && frame.Value.Contains("key=\"Unify dongle\"")) {
+                value = "change";
+            } else {
+                var key = keys.Match(devices.Match(frame.Value).Groups["body"].Value);
+                if (!key.Success) continue;
+                value = key.Groups["status"].Value;
+            }
+            string stamp = frame.Groups["stamp"].Value;
+            records.Add(Tuple.Create(file + stamp + "/" + frame.Groups["pid"].Value + "/" + value, value, FrameTime(stamp)));
         }
-        int index = records.FindLastIndex(r => r.Key == cursor);
+        int index = records.FindLastIndex(r => r.Item1 == cursor);
         for (int i = index + 1; i < records.Count; ++i) {
             var record = records[i];
-            if (initialized && record.Value != status) {
-                Log("keyboard " + status + " -> " + record.Value);
-                if (record.Value == "1") Schedule("keyboard online");
-                else due = DateTime.MaxValue;
+            cursor = record.Item1;
+            // At startup or after losing the cursor, old snapshots only establish a baseline.
+            bool live = initialized && (index >= 0 || record.Item3 >= DateTime.UtcNow.AddSeconds(-2));
+            if (record.Item2 == "change") {
+                if (live && status == "255" && changeUtc == DateTime.MinValue && earlyPid == 0
+                    && record.Item3 >= DateTime.UtcNow.AddSeconds(-2)) changeUtc = record.Item3;
+                continue;
             }
-            status = record.Value;
-            cursor = record.Key;
+            bool transition = record.Item2 != status;
+            status = record.Item2;
+            changeUtc = DateTime.MinValue;
+            if (live && transition) Log("keyboard -> " + status);
+            if (status != "1") {
+                earlyPid = 0;
+                due = DateTime.MaxValue;
+                if (transition || !initialized) profileAtOffline = ProfileTime();
+            } else if (transition) {
+                bool handled = earlyPid != 0 && record.Item3 >= earlyChangeUtc &&
+                    record.Item3 <= earlyChangeUtc.AddSeconds(2) && ModuleId() == earlyPid;
+                if (live && !handled) Schedule("keyboard online");
+                else if (live) Log("keyboard online covered by profile request PID " + earlyPid);
+                earlyPid = 0;
+            }
         }
         initialized = true;
         lastFile = file;
         lastLength = info.Length;
         lastWrite = info.LastWriteTimeUtc;
     }
-    static bool TryInPlace(int pid) {
+    static bool TryInPlace(int pid, int timeoutMs = 3500) {
         string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             @"ASUS\ARMOURY CRATE Diagnosis\LightingService\AuraSDK.log");
         try {
@@ -105,7 +168,7 @@ class AuraRecovery {
                         }
                         if (window.Length > 32768) window.Remove(0, window.Length - 1024);
                         if (stop.WaitOne(100)) return true;
-                    } while (timer.ElapsedMilliseconds < 3500);
+                    } while (timer.ElapsedMilliseconds < timeoutMs);
                 } finally { request.Reset(); }
             }
         } catch (WaitHandleCannotBeOpenedException) {
@@ -173,12 +236,14 @@ class AuraRecovery {
                     if (Interlocked.Exchange(ref resume, 0) != 0 && status != "255") Schedule("system resume");
                     if (args.Length == 1 && args[0] == "--recover") { Schedule("manual verification"); args = new string[0]; }
                     if (stop.WaitOne(0)) return;
+                    CheckProfile();
                     if (DateTime.UtcNow >= due) Recover();
                     if (Directory.Exists(scanner)) lastError = null;
                 } catch (Exception e) {
                     if (lastError != e.Message) { Log(e.Message); lastError = e.Message; }
                 }
                 int delay = (int)Math.Max(100, Math.Min(60000, Math.Ceiling((due - DateTime.UtcNow).TotalMilliseconds)));
+                if (changeUtc != DateTime.MinValue) delay = Math.Min(delay, 15);
                 if (WaitHandle.WaitAny(new WaitHandle[] { stop, changed }, delay) == 0) return;
             }
         }
