@@ -6,7 +6,9 @@
 
 目标电脑需要官方 Chroma Control **0.1.4.0 x64**、可用的 Razer Chroma 广播和 ASUS Aura SDK/HAL。先在原 GUI 中开启 ASUS，确认能够同步。已测无线组合为 ROG AZOTH 96 HE 与 SPEEDNOVA 8K 接收器。上线事件依赖 ASUS UnifyScanner 日志，接收器 ID 为 0b051ad0，键盘 ID 为 0b051c12。其他型号可能需要适配事件来源。
 
-解压整个 ZIP，在解压目录打开当前用户的 PowerShell，运行：
+使用单文件补丁时，双击 Chroma-ASUS-Patch-x64.exe，选择“安装或更新”。需要卸载时再次打开同一个文件，选择“卸载补丁”。此个人构建未签名。开发者可从本目录运行 BuildSetup.ps1 -OutputExe 输出路径，生成同样的安装器。
+
+也可以使用 ZIP：解压后在解压目录打开当前用户的 PowerShell，运行：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\AuraRecovery\Manage.ps1 Install
