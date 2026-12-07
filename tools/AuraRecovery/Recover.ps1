@@ -1,4 +1,4 @@
-﻿param([Parameter(Mandatory=$true)][int]$ExpectedId, [ValidateSet('Cold','Login','Wireless','Resume','Stock')][string]$Mode='Cold')
+﻿param([Parameter(Mandatory=$true)][int]$ExpectedId, [ValidateSet('Cold','Login','Wireless','Resume','Stock','Missing')][string]$Mode='Cold')
 $ErrorActionPreference = 'Stop'
 $family = 'ChromaControl_s9a324077yex8'
 $key = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\$family\Asus"
@@ -14,7 +14,9 @@ try {
     if (!(Test-Path -LiteralPath $exe)) { throw 'Selected module unavailable' }
     $module = @(Modules)
     if (!(Enabled)) { 'skip: ASUS disabled'; exit 0 }
-    if ($Mode -eq 'Login' -or ($ExpectedId -eq 0 -and $module.Count -eq 0 -and $Mode -in @('Cold','Stock'))) {
+    if ($Mode -eq 'Missing') {
+        if ($ExpectedId -ne 0 -or $module.Count -ne 0) { 'skip: module already present or state changed'; exit 0 }
+    } elseif ($Mode -eq 'Login' -or ($ExpectedId -eq 0 -and $module.Count -eq 0 -and $Mode -in @('Cold','Stock'))) {
         if ($module.Count -eq 1 -and $module[0].Path -eq $trial) { 'trial already running'; exit 0 }
         if ($module.Count -eq 1 -and ((Get-Date)-$module[0].StartTime).TotalSeconds -gt 30) { 'login late: keep existing module'; exit 0 }
     } elseif ($module.Count -ne 1 -or $module[0].Id -ne $ExpectedId) { 'skip: module state changed'; exit 0 }
@@ -25,7 +27,9 @@ try {
         $module[0].Kill()
         if (!$module[0].WaitForExit(5000)) { throw 'Original module did not exit' }
     }
-    for ($attempt=1; $attempt -le 2; $attempt++) {
+    # One activation per missing-module event, even if initialization crashes.
+    $maxAttempts = if ($Mode -eq 'Missing') { 1 } else { 2 }
+    for ($attempt=1; $attempt -le $maxAttempts; $attempt++) {
         if (!(Enabled)) { 'skip: ASUS disabled'; exit 0 }
         if (!(Modules)) {
             try { & $launch -PackageFamilyName $family -AppId App -Command $exe } catch { "activation error: $($_.Exception.Message)" }
@@ -38,8 +42,8 @@ try {
         }
     }
     if ($started.Count -ne 1 -or $started[0].Path -ne $exe) {
-        if (!(Modules) -and (Enabled)) { & $launch -PackageFamilyName $family -AppId App -Command $stock }
-        throw 'Trial activation failed; check stock fallback'
+        if ($Mode -ne 'Missing' -and !(Modules) -and (Enabled)) { & $launch -PackageFamilyName $family -AppId App -Command $stock }
+        throw 'ASUS module activation failed'
     }
     $sdkLog = "$env:ProgramData\ASUS\ARMOURY CRATE Diagnosis\LightingService\AuraSDK.log"
     $newId = $started[0].Id
@@ -48,7 +52,7 @@ try {
     do {
         Start-Sleep -Seconds 5
         if ($started[0].HasExited) {
-            if ($exe -eq $trial -and !(Modules) -and (Enabled)) {
+            if ($Mode -ne 'Missing' -and $exe -eq $trial -and !(Modules) -and (Enabled)) {
                 & $launch -PackageFamilyName $family -AppId App -Command $stock
                 'stock fallback activated after trial exit'
             }

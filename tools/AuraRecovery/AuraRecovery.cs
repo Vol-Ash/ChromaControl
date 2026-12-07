@@ -52,7 +52,7 @@ class AuraRecovery {
         var candidate = changeUtc;
         changeUtc = DateTime.MinValue;
         int pid = ModuleId();
-        if (pid == 0) return;
+        if (pid <= 0) return;
         Log("profile recovery PID " + pid + " profile=" + write.ToLocalTime().ToString("HH:mm:ss.fff"));
         if (TryInPlace(pid, 6500)) {
             earlyPid = pid;
@@ -83,13 +83,23 @@ class AuraRecovery {
         foreach (var p in Process.GetProcessesByName("ChromaControl.Asus")) using (p) {
             try { if (p.SessionId == session) ids.Add(p.Id); } catch (InvalidOperationException) {}
         }
-        return ids.Count == 1 ? ids[0] : 0;
+        if (ids.Count == 0) return 0;
+        return ids.Count == 1 ? ids[0] : -1;
+    }
+    static bool AsusEnabled() {
+        const string key = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\ChromaControl_s9a324077yex8\Asus";
+        using (var settings = Registry.CurrentUser.OpenSubKey(key)) {
+            return settings != null && object.Equals(settings.GetValue("State"), 2);
+        }
     }
     static void Schedule(string reason) {
         triedInPlace = false;
         mode = reason == "keyboard online" ? "Wireless" : reason == "system resume" ? "Resume" : "Cold";
         expected = ModuleId();
-        if (expected == 0) { due = DateTime.MaxValue; return; }
+        if (expected < 0 || (expected == 0 && (mode != "Wireless" || !AsusEnabled()))) {
+            due = DateTime.MaxValue;
+            return;
+        }
         due = DateTime.UtcNow;
         Log("scheduled " + reason + " for PID " + expected);
     }
@@ -182,13 +192,23 @@ class AuraRecovery {
     }
     static void Recover() {
         due = DateTime.MaxValue;
-        if (mode != "Login" && (expected == 0 || ModuleId() != expected)) return;
+        if (mode != "Login") {
+            int current = ModuleId();
+            if (mode == "Wireless" && current == 0 && status == "1" && AsusEnabled()) {
+                mode = "Missing";
+                expected = 0;
+            } else if (current != expected || (current <= 0 && mode != "Missing")) return;
+            if (mode == "Missing" && (current != 0 || status != "1" || !AsusEnabled())) return;
+        }
         if (mode == "Wireless" && !triedInPlace) {
             triedInPlace = true;
             if (TryInPlace(expected)) return;
             Log("in-place control unconfirmed; checking full restart fallback");
             Scan();
-            if (status != "1" || due != DateTime.MaxValue || ModuleId() != expected) return;
+            if (status != "1" || due != DateTime.MaxValue) return;
+            int current = ModuleId();
+            if (current == 0 && AsusEnabled()) { mode = "Missing"; expected = 0; }
+            else if (current != expected) return;
         }
         while (attempts.Count > 0 && DateTime.UtcNow - attempts.Peek() >= TimeSpan.FromMinutes(10)) attempts.Dequeue();
         if (attempts.Count >= 2) { due = attempts.Peek().AddMinutes(10); Log("rate limit: pending"); return; }
