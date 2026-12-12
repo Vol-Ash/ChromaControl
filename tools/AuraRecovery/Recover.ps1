@@ -23,6 +23,8 @@ try {
     if ($module.Count -gt 1 -or ($module.Count -eq 1 -and $module[0].Path -notin @($stock,$trial))) { throw 'Unexpected module instance' }
     if ($Mode -ne 'Login' -and (Get-Service LightingService).Status -ne 'Running') { 'skip: LightingService unavailable'; exit 0 }
     $launch = Get-Command Invoke-CommandInDesktopPackage -Module Appx
+    $launchOptions = @{}
+    if ($Mode -eq 'Login') { $launchOptions.Args = '--login' }
     if ($module.Count -eq 1) {
         $module[0].Kill()
         if (!$module[0].WaitForExit(5000)) { throw 'Original module did not exit' }
@@ -32,7 +34,7 @@ try {
     for ($attempt=1; $attempt -le $maxAttempts; $attempt++) {
         if (!(Enabled)) { 'skip: ASUS disabled'; exit 0 }
         if (!(Modules)) {
-            try { & $launch -PackageFamilyName $family -AppId App -Command $exe } catch { "activation error: $($_.Exception.Message)" }
+            try { & $launch -PackageFamilyName $family -AppId App -Command $exe @launchOptions } catch { "activation error: $($_.Exception.Message)" }
         }
         Start-Sleep -Seconds 4
         $started = @(Modules)

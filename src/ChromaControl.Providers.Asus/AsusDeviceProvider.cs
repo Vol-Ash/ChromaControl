@@ -83,7 +83,12 @@ namespace ChromaControl.Providers.Asus
         {
             PerformHealthCheck();
 
-            TraceStartup("wait=0");
+            // Allow Aura device HALs to settle after sign-in, even when the service starts late.
+            bool login = System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "--login") >= 0;
+            int delayMs = login ? 5000 : 0;
+            TraceStartup("wait=" + delayMs);
+            if (login)
+                Thread.Sleep(delayMs);
 
             foreach (IAuraSyncDevice device in _sdk.Enumerate(0))
             {
