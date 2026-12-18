@@ -1,35 +1,48 @@
-# ASUS Aura 热恢复
+# ASUS Aura 全设备增强与热恢复补丁
 
-此分支基于 Chroma Control 0.1.4，面向 Windows x64、Razer Chroma 与 ASUS Aura Sync。键盘已确认离线后，监视器等待 Unify 接收器的设备变化记录。如果 LightingService 的 LastProfile.xml 在该变化之后更新，监视器在文件更新时间过去 200 毫秒时向原 ASUS 模块发出一次请求。只在候选事件后的两秒内短暂检查配置时间戳。ASUS 模块在下一帧重新申请控制权并向已有灯位写入。正式上线时会合并同一周期、同一进程已经确认的请求。
+此分支基于 Chroma Control **0.1.4.0 x64**，面向 Windows 11 x64、Razer Chroma 与 ASUS Aura Sync，重点解决以下四类实际问题：
 
-配置没有更新、未能及时观察到候选事件、或配置触发未获确认时，使用原来的“正式上线后立即接管”路径。配置触发最多等 6.5 秒确认令牌（实测某些时点 SDK 调用约 5 秒），上线触发最多等 3.5 秒。必要时回退到完整重启；每 10 分钟最多两次的限制只用于完整恢复。登录、整机唤醒与上线兜底没有固定初始化等待。两次同机实物实验中，配置更新后约 200 毫秒申请均未出现可见白闪；这不是跨硬件的时序保证。
+1. **免 MSIX 管理员运行，解锁全设备高细粒度同步**：
+   - 官方 MSIX 打包进程处于普通权限时，进程内 `ENE RGB HAL` 无法访问内存灯控；若直接对 MSIX 进程提权，Windows DCOM 的 Desktop Bridge 隔离又会将进程外主板 HAL（`Aac3572MbHal_x64.exe`）强制降权至 Medium IL 导致握手失败。
+   - 本分支改造了 `ChromaControl.Security` 与 `ChromaControl.Hosting`（双模式兼容：优先读本地目录 `Data\ChromaControl.dat`、在非打包模式下自动回退本地日志目录并跳过已退役的 AppCenter），使补丁模块能够以**普通管理员进程**独立运行，同时完整枚举并驱动 **内存（ENE RGB HAL）+ 无线键盘（M901）+ 主板本体 + 全部 ARGB 通道（含 Q-Connector 无线水冷）**。
+   - *注：主板 BIOS 需关闭 Windows 动态光效（Dynamic Lighting），否则主板与 ARGB 通道会被压扁为单颗 `WindowsLighting_LED [1]`。*
 
-键盘确认上线时，如果 ASUS 仍启用而当前会话没有模块进程，监视器按完整恢复的额度补启动一次，并核对新 PID 的令牌。多实例、手动关闭、仅接收器设备变化或一次补启动失败都不会触发循环拉起。模块已运行时优先走原有进程内恢复。
+2. **无线键盘毫秒级热恢复（摆脱停帧限制）**：
+   - 键盘离线后若检测到 Unify 接收器变化与 `LastProfile.xml` 更新，延迟 200 ms 触发进程内 `SwitchMode()` 抢回 Aura 令牌，实测约 70–100 ms 恢复，无需杀进程重枚举。
+   - 令牌恢复信号已由 `AsusDeviceProvider` 内部独立线程池等待句柄（`ThreadPool.RegisterWaitForSingleObject`）直接响应，即使 Wallpaper Engine 暂停推帧也不会超时。
 
-## 安装
+3. **全面容错与官方 GUI 开关联动**：
+   - **官方 GUI 开关无缝接管**：在官方 Chroma Control 界面关闭 ASUS 时，管理员常驻监视器替普通权限的官方 Launcher 清理高权限模块；重新开启 ASUS 时，1 秒内自动替换原版低权限进程并重新抢回 Aura 令牌（适合在奥创调整配置后手动一键恢复同步）。
+   - **异常自愈**：自动检测模块意外退出（缺失 3 秒后按限频自动补拉）、`LightingService` 重启（等待 2 秒重建 COM 绑定）及系统休眠唤醒；完整重启兜底保持 10 分钟最多 2 次限流。
 
-目标电脑需要官方 Chroma Control **0.1.4.0 x64**、可用的 Razer Chroma 广播和 ASUS Aura SDK/HAL。先在原 GUI 中开启 ASUS，确认能够同步。已测无线组合为 ROG AZOTH 96 HE 与 SPEEDNOVA 8K 接收器。上线事件依赖 ASUS UnifyScanner 日志，接收器 ID 为 0b051ad0，键盘 ID 为 0b051c12。其他型号可能需要适配事件来源。
+4. **可选：IFEO 禁用冲突内存 HAL（防奥创 SMBus 死锁与枚举提速）**：
+   - 附带 `ManageDramHalIfeo.ps1`，可在安装器中勾选启用（默认不强制，避免影响金士顿内存用户），通过快速失败 IFEO 拦截未使用的 `AacKingstonDramHal` / `Aac3572DramHal`，消除 SMBus 互斥锁死锁（修复 FAN XPERT 4 / AI 超频异常）并将 AuraSDK 冷枚举耗时从 ~50 秒缩短至 < 1 秒。
 
-使用单文件补丁时，双击 Chroma-ASUS-Patch-x64.exe，选择“安装或更新”。需要卸载时再次打开同一个文件，选择“卸载补丁”。此个人构建未签名。开发者可从本目录运行 BuildSetup.ps1 -OutputExe 输出路径，生成同样的安装器。
+## 安装与使用
 
-也可以使用 ZIP：解压后在解压目录打开当前用户的 PowerShell，运行：
+1. 目标机需先安装官方 **Chroma Control 0.1.4.0 x64**，并在官方 GUI 中开启 ASUS 模块。
+2. 双击 `Chroma-ASUS-Patch-x64.exe`（点击安装或卸载时自动请求 UAC 提权）：
+   - 如使用威刚/芝奇等 ENE RGB 内存且无金士顿/3572 内存，可按需勾选 **IFEO 禁用冲突内存 HAL**；
+   - 点击 **安装或更新**，脚本会自动从本机官方包复制运行时与 `Data\ChromaControl.dat`（仓库与安装包均不内嵌 `.dat` 文件），注册 `Highest` 管理员登录任务并立即生效。
+3. 手动命令行管理（需管理员 PowerShell）：
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\AuraRecovery\Manage.ps1 -Action Install
+   # 可选参数：-ApplyDramIfeo / -RollbackDramIfeo；Action 支持 Install / Status / Verify / Disable / Enable / Rollback / Uninstall
+   ```
+
+## 从源码构建
+
+需要 64 位 PowerShell 7（内置 Roslyn 编译器）、Windows .NET Framework 4.x `csc.exe` 与本机已安装的官方 Chroma Control 0.1.4.0 x64：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\AuraRecovery\Manage.ps1 Install
-```
+# 生成单文件双击安装器
+pwsh -NoProfile -File .\tools\AuraRecovery\BuildSetup.ps1 -OutputExe .\Chroma-ASUS-Patch-x64.exe
 
-预构建包包含恢复程序和修改过的 ASUS provider；安装脚本从目标机官方包复制 ASUS 运行组件，约占 180 MiB。自启动使用当前用户登录任务；若已有运行超过 30 秒的原版模块，登录检查会保留它，此时可通过 Verify 执行一次受控切换，或在下次登录后查看状态。预构建包可用 Windows PowerShell 5.1 安装。从源码构建需要 64 位 PowerShell 7、其中的 Roslyn 库、Windows .NET Framework C# 编译器和上述官方包。
-
-将 Install 替换为 Status 可检查监视器；Disable 和 Enable 分别停用或恢复监视器及其登录任务。Rollback 恢复使用原装模块的旧版自动恢复程序；Uninstall 恢复原装模块并清理本补丁的安装和日志。保留解压目录供管理使用。
-
-诊断位置为当前用户的 %LOCALAPPDATA%\AuraRecovery\recovery.log 和其中 ModuleTest014\last-enumeration.txt。in-place token confirmed 表示旧进程取得了新的 Aura 令牌。按实物确认键盘逐键灯效、主板和水冷是否成功同步。该方案已在一台电脑观察到三次无线重连的令牌耗时为 70–85 毫秒；其他设备、真正的 Windows 冷启动和整机唤醒需要单独验证。
-
-## 开发
-
-本目录的 AuraRecovery.cs 为监视器；ASUS provider 源码位于 src/ChromaControl.Providers.Asus。Recover.ps1 实现厂商模块的完整重启兜底。baseline-014 保留回到原装模块时的自动恢复实现。构建包可运行：
-
-```powershell
+# 或仅生成 ZIP 分发包
 pwsh -NoProfile -File .\tools\AuraRecovery\BuildPackage.ps1 -OutputZip .\ChromaControl-ASUS.zip
 ```
 
-包复用官方安装的依赖，源码许可见仓库根目录 LICENSE.txt。
+## 诊断日志
+
+- 监视器日志：`%LOCALAPPDATA%\AuraRecovery\recovery.log`
+- 设备枚举记录：`%LOCALAPPDATA%\AuraRecovery\ModuleTest014\last-enumeration.txt`

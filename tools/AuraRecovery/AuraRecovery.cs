@@ -10,6 +10,8 @@ using Microsoft.Win32;
 
 class AuraRecovery {
     static readonly string home = AppDomain.CurrentDomain.BaseDirectory;
+    static readonly string trialExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        @"AuraRecovery\ModuleTest014\ChromaControl.Asus.exe");
     static readonly string scanner = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         @"ASUS\ARMOURY CRATE Diagnosis\UnifyScanner");
     static readonly string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
@@ -23,7 +25,11 @@ class AuraRecovery {
     static int resume;
     static string cursor, status, lastError;
     static bool initialized;
+    static bool lastEnabled;
+    static int lastLightingPid;
     static DateTime changeUtc, profileAtOffline, earlyChangeUtc;
+    static DateTime missingSince = DateTime.MaxValue;
+    static DateTime lightingChangedAt = DateTime.MaxValue;
     static int earlyPid;
 
     // ASUS prints integer milliseconds, e.g. ".5" means 5 ms.
@@ -41,6 +47,15 @@ class AuraRecovery {
         try { return File.GetLastWriteTimeUtc(profile); }
         catch (IOException) { return DateTime.MinValue; }
         catch (UnauthorizedAccessException) { return DateTime.MinValue; }
+    }
+
+    static int LightingServicePid() {
+        foreach (var p in Process.GetProcessesByName("LightingService")) {
+            using (p) {
+                try { return p.Id; } catch (InvalidOperationException) { }
+            }
+        }
+        return 0;
     }
 
     static void CheckProfile() {
@@ -61,6 +76,7 @@ class AuraRecovery {
             Log("profile request unconfirmed; waiting for keyboard online");
         }
     }
+
     static string lastFile;
     static long lastLength = -1;
     static DateTime lastWrite;
@@ -69,6 +85,7 @@ class AuraRecovery {
     static string mode;
     static bool triedInPlace;
     static readonly Queue<DateTime> attempts = new Queue<DateTime>();
+
     static void Log(string message) {
         Directory.CreateDirectory(Path.GetDirectoryName(log));
         if (File.Exists(log) && new FileInfo(log).Length > 262144) {
@@ -77,21 +94,49 @@ class AuraRecovery {
         }
         File.AppendAllText(log, DateTimeOffset.Now.ToString("o") + " " + message.Trim() + Environment.NewLine);
     }
+
     static int ModuleId() {
         int session = Process.GetCurrentProcess().SessionId;
         var ids = new List<int>();
         foreach (var p in Process.GetProcessesByName("ChromaControl.Asus")) using (p) {
-            try { if (p.SessionId == session) ids.Add(p.Id); } catch (InvalidOperationException) {}
+            try { if (p.SessionId == session) ids.Add(p.Id); } catch (InvalidOperationException) { }
         }
         if (ids.Count == 0) return 0;
         return ids.Count == 1 ? ids[0] : -1;
     }
+
+    static bool IsTrialModule(int pid) {
+        if (pid <= 0) return false;
+        try {
+            using (var p = Process.GetProcessById(pid)) {
+                string path = p.MainModule != null ? p.MainModule.FileName : null;
+                return path != null && string.Equals(path, trialExe, StringComparison.OrdinalIgnoreCase);
+            }
+        } catch { return false; }
+    }
+
+    static void StopSessionModules(string reason) {
+        int session = Process.GetCurrentProcess().SessionId;
+        foreach (var p in Process.GetProcessesByName("ChromaControl.Asus")) using (p) {
+            try {
+                if (p.SessionId != session) continue;
+                int pid = p.Id;
+                p.Kill();
+                p.WaitForExit(5000);
+                Log(reason + " (stopped PID " + pid + ")");
+            } catch (Exception e) {
+                Log("failed stopping module: " + e.Message);
+            }
+        }
+    }
+
     static bool AsusEnabled() {
         const string key = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\ChromaControl_s9a324077yex8\Asus";
         using (var settings = Registry.CurrentUser.OpenSubKey(key)) {
             return settings != null && object.Equals(settings.GetValue("State"), 2);
         }
     }
+
     static void Schedule(string reason) {
         triedInPlace = false;
         mode = reason == "keyboard online" ? "Wireless" : reason == "system resume" ? "Resume" : "Cold";
@@ -103,6 +148,86 @@ class AuraRecovery {
         due = DateTime.UtcNow;
         Log("scheduled " + reason + " for PID " + expected);
     }
+
+    static void CheckHealth() {
+        bool enabled = AsusEnabled();
+        int lsPid = LightingServicePid();
+
+        if (!enabled) {
+            if (lastEnabled) Log("ASUS disabled in official Chroma Control GUI");
+            lastEnabled = false;
+            lastLightingPid = lsPid;
+            missingSince = DateTime.MaxValue;
+            lightingChangedAt = DateTime.MaxValue;
+            if (ModuleId() != 0) StopSessionModules("ASUS disabled in GUI");
+            return;
+        }
+
+        if (!lastEnabled) {
+            lastEnabled = true;
+            lastLightingPid = lsPid;
+            missingSince = DateTime.MaxValue;
+            lightingChangedAt = DateTime.MaxValue;
+            Log("ASUS enabled in official Chroma Control GUI; activating patched module");
+            // Brief settle so any stock module spawned by Launcher is visible and cleanly replaced.
+            Thread.Sleep(400);
+            mode = "Replace";
+            expected = ModuleId();
+            triedInPlace = true;
+            due = DateTime.MaxValue;
+            Recover(false);
+            return;
+        }
+
+        if (lastLightingPid > 0 && lsPid > 0 && lsPid != lastLightingPid) {
+            Log("LightingService restarted PID " + lastLightingPid + " -> " + lsPid);
+            lastLightingPid = lsPid;
+            lightingChangedAt = DateTime.UtcNow.AddSeconds(2);
+        } else if (lsPid > 0) {
+            lastLightingPid = lsPid;
+        }
+
+        if (lightingChangedAt != DateTime.MaxValue && DateTime.UtcNow >= lightingChangedAt) {
+            lightingChangedAt = DateTime.MaxValue;
+            if (due == DateTime.MaxValue && lsPid > 0) {
+                mode = "Replace";
+                expected = ModuleId();
+                triedInPlace = true;
+                due = DateTime.UtcNow;
+                Log("scheduled recovery after LightingService restart");
+            }
+            return;
+        }
+
+        int current = ModuleId();
+        if (current > 0 && !IsTrialModule(current)) {
+            missingSince = DateTime.MaxValue;
+            if (due == DateTime.MaxValue && lsPid > 0) {
+                mode = "Replace";
+                expected = current;
+                triedInPlace = true;
+                due = DateTime.UtcNow;
+                Log("stock module PID " + current + " detected; scheduling replacement with patched module");
+            }
+            return;
+        }
+
+        if (current == 0 && lsPid > 0) {
+            if (missingSince == DateTime.MaxValue) {
+                missingSince = DateTime.UtcNow;
+            } else if (DateTime.UtcNow >= missingSince.AddSeconds(3) && due == DateTime.MaxValue) {
+                missingSince = DateTime.MaxValue;
+                mode = "Missing";
+                expected = 0;
+                triedInPlace = true;
+                due = DateTime.UtcNow;
+                Log("module missing while ASUS enabled; scheduling automatic restart");
+            }
+        } else {
+            missingSince = DateTime.MaxValue;
+        }
+    }
+
     static void Scan() {
         string file = Directory.EnumerateFiles(scanner, "*.log").OrderByDescending(Path.GetFileName).FirstOrDefault();
         if (file == null) return;
@@ -158,6 +283,7 @@ class AuraRecovery {
         lastLength = info.Length;
         lastWrite = info.LastWriteTimeUtc;
     }
+
     static bool TryInPlace(int pid, int timeoutMs = 3500) {
         string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             @"ASUS\ARMOURY CRATE Diagnosis\LightingService\AuraSDK.log");
@@ -190,15 +316,16 @@ class AuraRecovery {
         }
         return false;
     }
-    static void Recover() {
+
+    static void Recover(bool countRateLimit = true) {
         due = DateTime.MaxValue;
-        if (mode != "Login") {
+        if (mode != "Login" && mode != "Replace") {
             int current = ModuleId();
             if (mode == "Wireless" && current == 0 && status == "1" && AsusEnabled()) {
                 mode = "Missing";
                 expected = 0;
             } else if (current != expected || (current <= 0 && mode != "Missing")) return;
-            if (mode == "Missing" && (current != 0 || status != "1" || !AsusEnabled())) return;
+            if (mode == "Missing" && (current != 0 || !AsusEnabled())) return;
         }
         if (mode == "Wireless" && !triedInPlace) {
             triedInPlace = true;
@@ -211,8 +338,8 @@ class AuraRecovery {
             else if (current != expected) return;
         }
         while (attempts.Count > 0 && DateTime.UtcNow - attempts.Peek() >= TimeSpan.FromMinutes(10)) attempts.Dequeue();
-        if (attempts.Count >= 2) { due = attempts.Peek().AddMinutes(10); Log("rate limit: pending"); return; }
-        if (mode != "Login") attempts.Enqueue(DateTime.UtcNow);
+        if (countRateLimit && attempts.Count >= 2) { due = attempts.Peek().AddMinutes(10); Log("rate limit: pending"); return; }
+        if (countRateLimit && mode != "Login") attempts.Enqueue(DateTime.UtcNow);
         string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
         var start = new ProcessStartInfo(ps, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" +
             Path.Combine(home, "Recover.ps1") + "\" -ExpectedId " + expected + " -Mode " + mode);
@@ -226,14 +353,17 @@ class AuraRecovery {
             Log(child.StandardOutput.ReadToEnd() + " exit=" + child.ExitCode);
         }
     }
+
     static void Main(string[] args) {
         using (var mutex = new Mutex(false, @"Local\ChromaAuraRecovery014")) {
-            try { if (!mutex.WaitOne(0)) return; } catch (AbandonedMutexException) {}
+            try { if (!mutex.WaitOne(0)) return; } catch (AbandonedMutexException) { }
             Log("monitor started");
+            lastEnabled = AsusEnabled();
+            lastLightingPid = LightingServicePid();
             if (args.Length == 1 && args[0] == "--login") {
                 mode = "Login";
                 expected = ModuleId();
-                Recover();
+                Recover(false);
             }
             FileSystemWatcher watcher = null;
             SystemEvents.PowerModeChanged += delegate(object s, PowerModeChangedEventArgs e) {
@@ -257,12 +387,13 @@ class AuraRecovery {
                     if (args.Length == 1 && args[0] == "--recover") { Schedule("manual verification"); args = new string[0]; }
                     if (stop.WaitOne(0)) return;
                     CheckProfile();
+                    CheckHealth();
                     if (DateTime.UtcNow >= due) Recover();
                     if (Directory.Exists(scanner)) lastError = null;
                 } catch (Exception e) {
                     if (lastError != e.Message) { Log(e.Message); lastError = e.Message; }
                 }
-                int delay = (int)Math.Max(100, Math.Min(60000, Math.Ceiling((due - DateTime.UtcNow).TotalMilliseconds)));
+                int delay = (int)Math.Max(100, Math.Min(2000, Math.Ceiling((due - DateTime.UtcNow).TotalMilliseconds)));
                 if (changeUtc != DateTime.MinValue) delay = Math.Min(delay, 15);
                 if (WaitHandle.WaitAny(new WaitHandle[] { stop, changed }, delay) == 0) return;
             }

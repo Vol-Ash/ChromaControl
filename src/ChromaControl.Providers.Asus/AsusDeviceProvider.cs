@@ -24,25 +24,32 @@ namespace ChromaControl.Providers.Asus
         /// <summary>
         /// The devices the provider has
         /// </summary>
-        public IEnumerable<IDevice> Devices
-        {
-            get
-            {
-                // Run on the normal broadcast path, before applying this frame to the cached lights.
-                if (_reclaim.WaitOne(0))
-                {
-                    try { _sdk.SwitchMode(); }
-                    catch (System.Runtime.InteropServices.COMException ex)
-                    {
-                        _logger.LogError(ex, "Aura control request failed");
-                    }
-                }
-                return _devices;
-            }
-        }
+        public IEnumerable<IDevice> Devices => _devices;
 
         private readonly EventWaitHandle _reclaim = new EventWaitHandle(false,
             EventResetMode.AutoReset, @"Local\ChromaAuraReclaim014-" + System.Environment.ProcessId);
+
+        private RegisteredWaitHandle _reclaimRegistration;
+
+        private int _reclaiming;
+
+        private void OnReclaimSignal(object state, bool timedOut)
+        {
+            if (timedOut) return;
+            if (Interlocked.Exchange(ref _reclaiming, 1) != 0) return;
+            try
+            {
+                _sdk.SwitchMode();
+            }
+            catch (System.Runtime.InteropServices.COMException ex)
+            {
+                _logger.LogError(ex, "Aura control request failed");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _reclaiming, 0);
+            }
+        }
 
         /// <summary>
         /// The devices the provider has
@@ -91,6 +98,10 @@ namespace ChromaControl.Providers.Asus
                 _devices.Add(found);
             }
             TraceStartup("devices=" + string.Join(" | ", _devices.ConvertAll(device => device.Name + " [" + device.NumberOfLights + "]")));
+            if (_reclaimRegistration == null)
+            {
+                _reclaimRegistration = ThreadPool.RegisterWaitForSingleObject(_reclaim, OnReclaimSignal, null, Timeout.Infinite, false);
+            }
         }
 
         /// <summary>

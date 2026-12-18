@@ -22,11 +22,9 @@ namespace ChromaControl.Security
         /// <returns>The guid</returns>
         public static Guid GetSecureGuid(string name)
         {
-            var storageFile = StorageFile.GetFileFromApplicationUriAsync(new Uri("ms-appx:///Data/ChromaControl.dat")).AsTask().GetAwaiter().GetResult();
-
             var guids = new Dictionary<string, Guid>();
 
-            using var fileStream = storageFile.OpenStreamForReadAsync().GetAwaiter().GetResult();
+            using var fileStream = OpenDataStream();
             using var aes = Aes.Create();
 
             var key = new byte[32];
@@ -44,6 +42,25 @@ namespace ChromaControl.Security
                 guids.Add(binReader.ReadString(), Guid.Parse(binReader.ReadString()));
 
             return guids[name];
+        }
+
+        private static Stream OpenDataStream()
+        {
+            var baseDir = AppContext.BaseDirectory;
+            var candidates = new[]
+            {
+                Path.Combine(baseDir, "Data", "ChromaControl.dat"),
+                Path.Combine(baseDir, "..", "Data", "ChromaControl.dat")
+            };
+
+            foreach (var candidate in candidates)
+            {
+                if (File.Exists(candidate))
+                    return File.OpenRead(candidate);
+            }
+
+            var storageFile = StorageFile.GetFileFromApplicationUriAsync(new Uri("ms-appx:///Data/ChromaControl.dat")).AsTask().GetAwaiter().GetResult();
+            return storageFile.OpenStreamForReadAsync().GetAwaiter().GetResult();
         }
     }
 }

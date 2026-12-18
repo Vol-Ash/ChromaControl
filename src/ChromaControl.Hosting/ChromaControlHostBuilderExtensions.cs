@@ -36,7 +36,16 @@ namespace ChromaControl.Hosting
         /// <returns>The host builder</returns>
         public static IHostBuilder UseChromaControl(this IHostBuilder hostBuilder)
         {
-            var debugMode = ApplicationData.Current.LocalSettings.Values["DebugMode"];
+            object debugMode = null;
+            string localFolderPath = null;
+
+            try
+            {
+                debugMode = ApplicationData.Current.LocalSettings.Values["DebugMode"];
+                localFolderPath = ApplicationData.Current.LocalFolder.Path;
+            }
+            catch (InvalidOperationException) { }
+            catch (COMException) { }
 
             if (debugMode != null && (bool)debugMode)
             {
@@ -44,10 +53,21 @@ namespace ChromaControl.Hosting
                 Console.Title = Path.GetFileNameWithoutExtension(Assembly.GetEntryAssembly().Location);
             }
 
-            var logFolder = Path.Combine(ApplicationData.Current.LocalFolder.Path, "logs");
+            if (string.IsNullOrEmpty(localFolderPath))
+            {
+                localFolderPath = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    @"Packages\ChromaControl_s9a324077yex8\LocalState");
+            }
 
-            if (!Directory.Exists(logFolder))
-                Directory.CreateDirectory(logFolder);
+            var logFolder = Path.Combine(localFolderPath, "logs");
+
+            try
+            {
+                if (!Directory.Exists(logFolder))
+                    Directory.CreateDirectory(logFolder);
+            }
+            catch { }
 
             return hostBuilder
                 .UseContentRoot(Path.GetDirectoryName(Assembly.GetEntryAssembly().Location))
@@ -69,16 +89,8 @@ namespace ChromaControl.Hosting
         /// <returns>The host builder</returns>
         public static IHostBuilder UseAppCenter(this IHostBuilder hostBuilder)
         {
-            return hostBuilder
-                .ConfigureServices((hostContext, services) =>
-                {
-#if !DEBUG
-                    var sp = services.BuildServiceProvider();
-                    var deviceProvider = sp.GetService<IDeviceProvider>();
-
-                    AppCenter.Start(Guids.GetSecureGuid($"ChromaControl.{deviceProvider.Name}.AppCenter").ToString(), typeof(Analytics), typeof(Crashes));
-#endif
-                });
+            // Skip retired AppCenter telemetry when running unpackaged so no packaged storage dependency is triggered.
+            return hostBuilder;
         }
 
         /// <summary>
