@@ -5,6 +5,7 @@
 1. **免 MSIX 管理员运行，解锁全设备高细粒度同步**：
    - 官方 MSIX 打包进程处于普通权限时，进程内 `ENE RGB HAL` 无法访问内存灯控；若直接对 MSIX 进程提权，Windows DCOM 的 Desktop Bridge 隔离又会将进程外主板 HAL（`Aac3572MbHal_x64.exe`）强制降权至 Medium IL 导致握手失败。
    - 本分支改造了 `ChromaControl.Security` 与 `ChromaControl.Hosting`（双模式兼容：优先读本地目录 `Data\ChromaControl.dat`、在非打包模式下自动回退本地日志目录并跳过已退役的 AppCenter），使补丁模块能够以**普通管理员进程**独立运行，同时完整枚举并驱动 **内存（ENE RGB HAL）+ 无线键盘（M901）+ 主板本体 + 全部 ARGB 通道（含 Q-Connector 无线水冷）**。
+   - 雷云广播的 5 个 `ChromaLink1~5` 逻辑色槽在 `ModuleService` 中按设备灯珠总数做**平滑线性插值渐变**（替代原版逐颗硬切循环），多灯珠水冷、灯带与内存呈现连续流光过渡。
    - *注：主板 BIOS 需关闭 Windows 动态光效（Dynamic Lighting），否则主板与 ARGB 通道会被压扁为单颗 `WindowsLighting_LED [1]`。*
 
 2. **无线键盘毫秒级热恢复（摆脱停帧限制）**：

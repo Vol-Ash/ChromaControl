@@ -95,30 +95,26 @@ namespace ChromaControl.Hosting
         /// <returns>A razer result</returns>
         private RzResult OnChromaBroadcastEvent(RzChromaBroadcastType type, RzChromaBroadcastStatus? status, RzChromaBroadcastEffect? effect)
         {
-            if (type == RzChromaBroadcastType.BroadcastEffect)
+            if (type == RzChromaBroadcastType.BroadcastEffect && effect.HasValue)
             {
-                var currentColor = 0;
+                var e = effect.Value;
+                var c0 = e.ChromaLink1;
+                var c1 = e.ChromaLink2;
+                var c2 = e.ChromaLink3;
+                var c3 = e.ChromaLink4;
+                var c4 = e.ChromaLink5;
 
                 foreach (var device in _deviceProvider.Devices)
                 {
+                    var count = device.NumberOfLights;
+                    if (count <= 0)
+                        continue;
+
+                    var index = 0;
                     foreach (var light in device.Lights)
                     {
-                        var color = currentColor switch
-                        {
-                            0 => effect.Value.ChromaLink1,
-                            1 => effect.Value.ChromaLink2,
-                            2 => effect.Value.ChromaLink3,
-                            3 => effect.Value.ChromaLink4,
-                            4 => effect.Value.ChromaLink5,
-                            _ => Color.FromArgb(0, 0, 0)
-                        };
-
-                        if (currentColor == 4)
-                            currentColor = 0;
-                        else
-                            currentColor++;
-
-                        light.Color = color;
+                        light.Color = Interpolate5(c0, c1, c2, c3, c4, index, count);
+                        index++;
                     }
 
                     device.ApplyLights();
@@ -133,6 +129,40 @@ namespace ChromaControl.Hosting
             }
 
             return RzResult.Success;
+        }
+
+        private static Color Interpolate5(Color c0, Color c1, Color c2, Color c3, Color c4, int index, int count)
+        {
+            if (count <= 1)
+                return c0;
+
+            var scaled = (index * 1024) / (count - 1);
+            var seg = scaled >> 8;
+            var frac = scaled & 255;
+
+            if (seg >= 4)
+            {
+                seg = 3;
+                frac = 256;
+            }
+
+            Color a;
+            Color b;
+
+            switch (seg)
+            {
+                case 0: a = c0; b = c1; break;
+                case 1: a = c1; b = c2; break;
+                case 2: a = c2; b = c3; break;
+                default: a = c3; b = c4; break;
+            }
+
+            var inv = 256 - frac;
+            var r = (a.R * inv + b.R * frac + 128) >> 8;
+            var g = (a.G * inv + b.G * frac + 128) >> 8;
+            var bl = (a.B * inv + b.B * frac + 128) >> 8;
+
+            return Color.FromArgb(r, g, bl);
         }
     }
 }
